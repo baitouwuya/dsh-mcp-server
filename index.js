@@ -29,17 +29,10 @@ import { registerDshTools } from './lib/dsh-tools-bridge.js'
 import { groupOwnedSessions } from './lib/workspace-grouping.js'
 import { errorText, sessionIdOf } from './lib/dsh-contracts.js'
 
-/** Keep in sync with package.json; reported through `initialize`. */
-const VERSION = '1.2.4'
-
-/** This package's own name, as the profile's bundle row spells it. */
-const PACKAGE_NAME = (() => {
-  try {
-    return JSON.parse(readFileSync(join(import.meta.dirname, 'package.json'), 'utf8')).name
-  } catch {
-    return 'dsh-mcp-btwy'
-  }
-})()
+/** Package identity used by the profile row and the reported server version. */
+const { name: PACKAGE_NAME, version: VERSION } = JSON.parse(
+  readFileSync(join(import.meta.dirname, 'package.json'), 'utf8'),
+)
 
 /** Cordis: wait for the Web carrier before registering the route. */
 export const inject = ['webServer']

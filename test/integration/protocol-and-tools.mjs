@@ -9,7 +9,7 @@
  */
 
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 
 import { lossless } from '../../lib/dsh-tools-bridge.js'
 import { createPluginHarness, INTERNAL_AGENT, PROMPT, REPLY } from '../helpers/plugin-harness.mjs'
@@ -69,6 +69,14 @@ try {
     assert.equal(status.toolNames.length, 26)
     assert.equal(status.defaultPermissionPreset, 'workspace-write')
     assert.deepEqual(status.permissionPresets.map((option) => option.value), ['read-only', 'workspace-write', 'danger-full-access'])
+  })
+
+  const version = JSON.parse(await readFile(new URL('../../package.json', import.meta.url), 'utf8')).version
+  const config = await (await fetch(h.configUrl)).json()
+  await check('all reported versions match the package manifest', () => {
+    assert.equal(init.result.serverInfo.version, version)
+    assert.equal(status.dshVersion, version)
+    assert.equal(config.version, version)
   })
 
   const tools = await call('dsh_list_tools', {})
