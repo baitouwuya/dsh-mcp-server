@@ -3,6 +3,37 @@
 Notable changes to `dsh-mcp-btwy`. Older releases are listed on
 [GitHub Releases](https://github.com/baitouwuya/dsh-mcp-server/releases).
 
+## [1.3.0] - 2026-12-15
+
+### Changed
+
+- Adapt to DeepSeek Harness **0.3.0-rc.2** (Cordis 4.2.0). WebServer routes now default to
+  `auth: 'required'` and are admitted before their handler: both routes this plugin registers
+  declare `auth: 'anonymous'` and keep their own bearer-token / loopback Host/Origin checks, so
+  external MCP clients again reach the plugin's token gate instead of a WebServer `401 unauthorized`.
+- Replace the removed `ctx.connection.requestRejection` with `ctx.connection.admit(request)` and
+  its `PeerAdmission` result (`{ peer }` / `{ rejection }`). `allowConnectionAuth` and the
+  configuration page's browser credential check both use it; the old `requestRejection` API stays
+  as the DSH 0.2.2-rc.* fallback.
+- Pre-admit an `allowedConfigOrigins` request through the new `webserver/authorize` event (with
+  `prepend`), because Connection's source check now runs before the configuration handler can
+  align the Origin. The handler still performs the loopback, aligned Host/Origin and credential
+  checks.
+- Prefer `ctx.webServer.getOrigin()` when composing the advertised endpoint URL, with the
+  existing `protocol` / `host` / `port` fallback for older carriers.
+- Call `SessionController.list({}, signal)` in the 0.3 argument order.
+- `dsh_status`: `version` is this plugin's package version; `dshVersion` is now the running Host's
+  DSH release (from the `clientModules` graph `release.version` or the profile `installAnchor`
+  manifest, `null` when unavailable) instead of the plugin version. The configuration snapshot,
+  endpoint file and startup log carry the same split; an internal DSH caller's `version` is the
+  Host release too.
+
+### Checks
+
+- 343 offline checks and the documentation guard, including 12 new DSH 0.3.0-rc.2 contract checks
+  (`test/dsh-030-contracts-test.mjs`: route `auth`, `connection.admit` and its old fallback,
+  `webserver/authorize` for `allowedConfigOrigins`, host version detection, list signature).
+
 ## [1.2.4] - 2026-11-13
 
 ### Fixed

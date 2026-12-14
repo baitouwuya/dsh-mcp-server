@@ -73,10 +73,15 @@ try {
 
   const version = JSON.parse(await readFile(new URL('../../package.json', import.meta.url), 'utf8')).version
   const config = await (await fetch(h.configUrl)).json()
-  await check('all reported versions match the package manifest', () => {
+  await check('plugin and Host versions are reported separately', async () => {
     assert.equal(init.result.serverInfo.version, version)
-    assert.equal(status.dshVersion, version)
+    assert.equal(status.version, version, 'the MCP server carries the plugin manifest version')
+    assert.equal(status.dshVersion, '0.3.0-rc.2', 'dshVersion is the running Harness release, read from its Host')
     assert.equal(config.version, version)
+    assert.equal(config.dshVersion, '0.3.0-rc.2')
+    const endpoint = JSON.parse(await readFile(h.endpointFile, 'utf8'))
+    assert.equal(endpoint.version, version)
+    assert.equal(endpoint.dshVersion, '0.3.0-rc.2')
   })
 
   const tools = await call('dsh_list_tools', {})

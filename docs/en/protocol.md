@@ -96,9 +96,12 @@ Content-Type: application/json
 The token is the one in `dsh-mcp-endpoint.json`; comparison hashes both sides and is constant-time.
 `x-dsh-mcp-token` is accepted as an alternative header. A token in the query string is never
 accepted, and a missing or wrong token gets 401 with `WWW-Authenticate: Bearer realm="dsh-mcp"`.
-When the Host exposes its `connection` service and `allowConnectionAuth` is not false, callers that
-the Harness connection fence admits may omit the token. The `x-dsh-mcp-client` header is attribution
-only, never authentication: every token holder may name itself.
+When the Host exposes its `connection` service and `allowConnectionAuth` is not false, callers admitted
+through the Harness connection gate (0.3+: `connection.admit`; older: `connection.requestRejection`) may
+omit the token. WebServer routes default to `auth: 'required'` in 0.3.0-rc.2, so both of this plugin's
+routes explicitly declare `auth: 'anonymous'`: Connection still applies its source (Host/Origin) checks,
+and this plugin still performs its token check (or the configuration route's loopback/credential check).
+The `x-dsh-mcp-client` header is attribution only, never authentication: every token holder may name itself.
 
 ## Sessions and transport
 

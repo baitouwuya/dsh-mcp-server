@@ -32,7 +32,18 @@
 
 ## DSH 兼容性
 
-插件包不导入任何 DSH 包，因此兼容性取决于服务契约，而不是版本锁定。当前源码已在运行中的 Harness 上针对 **DSH 0.2.2-rc.2**（Cordis 4.1.0）做过验证：会话控制器（`list`、`resolveAgent`、`create`、`cancel`、`follow`、`selectModel`）、`sessionQuery`、实时的 `agents` 注册表及其句柄方法（`followup`、`steer`、`inject`）、`permissionPresets`、`commands`、`workspaceRegistry`、`configEditor`、`clientModules`、Web 服务器路由、`session/event` 的形态与回合结束原因，以及 Web 模块加载器的种子（`react`、`@deepseek-ai/dsh-client-ui-primitives`、`…-ui-slots` 等）与 `plugins.row.config` / `plugins.bundle.config` 槽位键。
+插件包不导入任何 DSH 包，因此兼容性取决于服务契约，而不是版本锁定。当前源码已针对 **DSH 0.3.0-rc.2**（Cordis 4.2.0）验证：`sessionController`（`list`、`resolveAgent`、`create`、`cancel`、`follow`、`selectModel`）、`sessionQuery`、实时的 `agents` 注册表及其句柄方法（`followup`、`steer`、`inject`）、`permissionPresets`、`commands`、`workspaceRegistry`、`configEditor`、`clientModules`、Web 服务器路由（含路由级 `auth` 与 `(req, res, peer?)` 签名）、`session/event` 的形态与回合结束原因，以及 Web 模块加载器的种子（`react`、`@deepseek-ai/dsh-client-ui-primitives`、`…-ui-slots` 等）与 `plugins.row.config` / `plugins.bundle.config` 槽位键。
+
+对照 0.2.2-rc.2 的升级指南逐项审计 0.3.0-rc.2 后，落到代码上的契约变化有：
+
+- `webServer.register` 的每条路由都经过 `auth` 准入，缺省为 `required`，在处理器之前就可能被拒。本插件自行校验 Bearer 令牌/回环与 Host/Origin，因此两条路由都声明 `auth: 'anonymous'`；Connection 对匿名路由的 Host/Origin 来源检查仍然执行。
+- `connection.requestRejection` 被移除，改为 `connection.admit(request)` 返回 `{ peer } | { rejection }`。`allowConnectionAuth` 与配置页的浏览器凭据检查改用 `admit`，并保留对旧 `requestRejection` 的回退。
+- `webserver/authorize` 现在先于处理器运行，且 Connection 会拒绝 Origin 与 Host 不一致的请求。`allowedConfigOrigins` 用一条 `prepend` 的 `webserver/authorize` 监听只放行白名单命中的配置来源，随后由处理器照旧对齐 Origin、检查回环与凭据。
+- 处理器第三个参数是 WebServer 已准入的 Peer（本插件的匿名路由不使用它），`webServer.getOrigin()` 用来规范化监听地址（带 `protocol` / `host` / `port` 回退）。
+- `ctx.tools.get(name, agent)` 只解析所选工具根：PTC 根只列 `run_code`，其余工具绑定在程序里（`ctx.tools.register()` / 作用域注入的语义不变）。`ctx.tools.schemas()` 已不存在，本插件没有使用它。
+- `SessionController.list` 的参数顺序是 `(request, signal)`；`dsh_status` 的 `version` 是插件包版本，`dshVersion` 才是运行中的宿主版本（来自 `clientModules` 图的 `release.version` 或 `profileContext.installAnchor` 的清单，读不到时为 `null`）。
+
+会话、权限、命令、调度、用户问题、workspace 与客户端 slot（`plugins.row.config` / `plugins.bundle.config`、`conversation.chat.node`、`conversation.chat.user.before`）的契约在 0.3.0-rc.2 未变；`sessionQuery.inspectSession` 的移除与 `dsh-session-store` / `dsh-session-data` 的拆包也没有被本插件调用。
 
 有一条 Harness 规则对所有响应 `session/event` 的插件都很重要：监听器运行在**会话的追加提交内部**，此时嵌套追加会被拒绝（`session append cannot reenter while another append is being published`）。本插件包从监听器发出的每次投递——必须回复型提醒的注入或撤回、work-sync 的报告或超时提示——都会在投递前让出一个微任务，确保提交已经先关闭。
 
@@ -44,13 +55,14 @@
 - **描述承载了 schema 无法承载的内容。** `dsh_run_command(sessionId, line|command)` 在签名中写明了它的两种形态，因为模型如果照着错误的形态调用，结果比没有描述更糟。
 - **失败是分类型的。** 未知工具或格式错误的资源 id 会返回 `-32602 invalidParams`；普通的工具失败是 `isError` 结果，不会结束回合。消息会说明下一步该做什么（“用 `stopActivity: true` 重试”、“在 Harness GUI 中提高此会话的预设”），而不是泄露堆栈。
 - **工具面感知提示词开销。** `exposeToDshMode: lazy` 给 DSH 会话三个工具，而 `dsh_mcp_tools` 的描述已经携带所有已发布的名称及其必需参数（结果行是名称、用途和 `native`）；`full` 则把全部 26 个放入提示词。
-- **状态只需一次调用。** `dsh_status` 回答“我在跟什么通信”——端点、插件版本、当前模型选择、投递策略、同步状态、工具表形态——无需探测。
+- **状态只需一次调用。** `dsh_status` 回答“我在跟什么通信”——端点、插件版本与宿主版本、当前模型选择、投递策略、同步状态、工具表形态——无需探测。
 
 ## 验证
 
 ```bash
 node test/mcp-self-test.mjs            # 11 transport checks, no Harness needed
 node test/contracts-test.mjs           # 6 checks: the Harness wire shapes, pinned in one place
+node test/dsh-030-contracts-test.mjs   # 12 checks: 0.3 route auth, connection.admit, config-origin authorize, host version, list signature
 node test/authority-test.mjs           # 5 checks: the sandbox ladder, containment, and the cwd clamp
 node test/transcript-test.mjs          # 16 checks: message/event windows, cursors, maxChars:0 and the response budget
 node test/questions-test.mjs           # 17 checks: must-reply ids, injected id-only reminders, human stops, answers, deadlines, aborts, deadlocks
@@ -58,7 +70,7 @@ node test/work-sync-evaluator-test.mjs # 4 checks: independent model decision an
 node test/work-sync-test.mjs           # 30 checks: the progress-sync engine against a fake Harness
 node test/work-sync-plugin-test.mjs    # 5 checks: the sync bundle row's service, messages, switch, disposal
 node test/turn-wait-test.mjs          # 5 checks: turn boundaries, snapshots and stream closure
-node test/integration/protocol-and-tools.mjs       # 32 checks: apply(), endpoint file, tools, status, the
+node test/integration/protocol-and-tools.mjs       # 33 checks: apply(), endpoint file, tools, status, the
                                                    # lazy front door, its authority ceiling, the reserved
                                                    # presets, lossless values
 node test/integration/sessions-and-identity.mjs    # 22 checks: waiting, whoami, ownership, restrictToOwner
@@ -81,13 +93,15 @@ node test/live-e2e-test.mjs            # 46 checks over HTTP: protocol, resource
 
 针对 0.2.2-rc.1（Cordis 4.1.0）的复验也覆盖了客户端那一侧：组合器仍接受本文的 `dsh.client` 声明与 `plugins.row.config` / `plugins.bundle.config` 槽位，`dsh_status.clientPage.inGraph` 为 `true`；官方 MCP 客户端（`@modelcontextprotocol/client` 2.2.0 与 2.4.0）各握手一次，21 个工具、3 个资源、1 个模板与 `dsh_status` 都正常，协商落在 `2025-11-25`，六个受支持版本请求时都原样回显。本文依赖的组合原语（`ctx.effect`、`ctx.inject`、`ctx.on`、`ctx.webServer.register`）与 `agents` / `sessionController` / `sessionQuery` / `permissionPresets` / `commands` / `workspaceRegistry` 服务均原样沿用，所以这次升级没有改动任何代码。0.2.2 新增的保留预设 `auto` 单独覆盖：上限按它授予的 `danger-full-access` 沙箱衡量，处在该级的调用方可以授予，内部调用方新建的会话只有在其自身就跑在该模式下时才继承，而它的审查集成未组合时会以可用预设列表拒绝。`custom`——会话旋钮不匹配任何预设时的派生读数——从不作为名字授予。
 
+针对 0.3.0-rc.2（Cordis 4.2.0）的复验覆盖了 Web 服务器两条路由的 `auth` 准入、`connection.admit` 及其 0.2.2-rc.* 回退、`allowedConfigOrigins` 的 `webserver/authorize` 预准入、宿主版本区分与 `SessionController.list` 参数顺序——这些契约收紧点由 `test/dsh-030-contracts-test.mjs` 的 12 项检查钉住；客户端 slot、`plugins.row.config` / `plugins.bundle.config` 键与 `dsh.client` 声明在 0.3.0-rc.2 仍被接受，客户端 `apply` 收到的同步配置参数被安全忽略（本插件不导出 `Config` schema）。
+
 桥接器的 schema 投影已针对 Harness **自身**的 JSON-Schema 校验器（从应用包中提取）验证：26 个原始 MCP schema 中有 19 个使用了 `minLength`，而该校验器会直接拒绝这个关键字；全部 26 个投影后的 schema——以及各种形态的规范值——都能被接受。
 
 开发过程中使用的实机检查还覆盖了：针对运行中 Harness 的真实 MCP 客户端交互，端到端的 `dsh_run_prompt` → `dsh_continue_session` → `dsh_read_session` 流程，通过 MCP 应用并重新固定权限预设、再将其从对话记录中折回，在不新增模型消息的情况下执行命令，等待一个已分离的回合而不取消它，通过请求头与 User-Agent 两级识别调用方，窗口化/大纲式对话记录读取，分离启动 + 取消，以及 stdio 桥接器。
 
 ## 发布
 
-版本号出现在三处，必须一起改：`package.json`、`index.js` 的 `VERSION`、两份 README 的「状态」一节；再加一条 `CHANGELOG.md` 记录。测试或文档数量变化时，`docs/*/internals.md` 与 README 里的数字也要同步。`npm run verify` 全绿才继续。
+版本号出现在 `package.json`（`index.js` 从它读取 `VERSION`）与两份 README 的「状态」一节；再加一条 `CHANGELOG.md` 记录。测试或文档数量变化时，`docs/*/internals.md` 与 README 里的数字也要同步。`npm run verify` 全绿才继续。
 
 然后推一个 tag，由工作流发布：
 

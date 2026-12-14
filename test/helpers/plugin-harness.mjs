@@ -291,8 +291,10 @@ export function makeServices() {
       cancelledSessions.push(request?.sessionId)
       return { accepted: true }
     },
-    async list(signal) {
-      controllerListCalls.push({ signal: signal !== undefined })
+    async list(request, signal) {
+      // DSH's SessionController.list takes a request object first and the
+      // cancellation signal second; record both so a wrong call shape is visible.
+      controllerListCalls.push({ request, signal: signal !== undefined })
       return {
         items: [
           {
@@ -424,7 +426,10 @@ export function makeServices() {
   /** The browser module registry: what serves this bundle's client half. */
   const clientModules = {
     clientPath: (id) => (id === 'dsh-mcp-btwy' ? '/tmp/pkg/lib/client.js' : undefined),
-    graph: () => ({ entries: [{ id: 'dsh-mcp-btwy' }, { id: '@deepseek-ai/dsh-client-ui-theme' }] }),
+    graph: () => ({
+      release: { version: '0.3.0-rc.2' },
+      entries: [{ id: 'dsh-mcp-btwy' }, { id: '@deepseek-ai/dsh-client-ui-theme' }],
+    }),
   }
 
   /** Per-agent tool registrations, the way an agent's own scope holds them. */
@@ -684,6 +689,25 @@ async function listenRoutes(webServer) {
         res.end()
         return
       }
+      // DSH 0.3.0-rc.2 admits a matched route through its `auth` policy before
+      // running the handler: omitted means "required", and without an admitted
+      // Peer the request stops here (401 through Connection, 503 with no
+      // authorization listener). Mirror that refusal so a route that forgets
+      // the declaration cannot silently pass this suite.
+      let policy = route.auth ?? 'required'
+      if (typeof policy === 'function') {
+        policy = policy({
+          headers: req.headers,
+          method: req.method,
+          url: new URL(req.url ?? '/', 'http://localhost'),
+          transport: 'http',
+        })
+      }
+      if (policy !== 'anonymous') {
+        res.writeHead(policy === 'deny' ? 403 : 401, { 'cache-control': 'no-store' })
+        res.end(policy === 'deny' ? 'forbidden' : 'unauthorized')
+        return
+      }
       void route.handler(req, res)
     })
     server.listen(0, '127.0.0.1', () => resolve(server))
@@ -704,10 +728,13 @@ async function listenRoutes(webServer) {
  * close() to dispose the plugin and remove the temporary home.
  */
 export async function createPluginHarness(options = {}) {
-  const { token = 'integration-token', label, applyOptions = {}, tempPrefix = 'dsh-mcp-test-' } = options
+  const { token = 'integration-token', label, applyOptions = {}, tempPrefix = 'dsh-mcp-test-', extraServices = {} } = options
   const dir = await mkdtemp(join(tmpdir(), tempPrefix))
   const endpointFile = join(dir, 'dsh-mcp-endpoint.json')
   const fake = makeServices()
+  // Test-specific services (for example an older/newer connection shape) are in
+  // place before the plugin reads the context at apply time.
+  Object.assign(fake.services, extraServices)
   const hooks = new Map()
   const disposers = []
   const ctx = makeContext(fake.services, disposers, hooks)

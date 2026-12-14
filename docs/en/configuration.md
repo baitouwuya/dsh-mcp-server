@@ -36,6 +36,13 @@ is refused through DSH's own connection fence, the body must be `application/jso
 rejected, and an oversized body gets a `413` rather than a reset socket. A local tool that sends no
 `Origin` can still POST JSON.
 
+On DSH 0.3.0-rc.2 every WebServer route is admitted through its `auth` rule before its handler and
+defaults to `required`. Both routes this plugin registers declare `auth: 'anonymous'` and keep their own
+checks: the bearer token for `/mcp`, and the loopback plus Host/Origin and credential fence for the
+configuration route through `connection.admit`. Connection's source checks still apply to anonymous
+routes, and an `allowedConfigOrigins` entry is pre-admitted through `webserver/authorize` so the
+handler can align the Origin before it checks the credential.
+
 ## Bundle row fields
 
 The bundle row in `cordis.patch.yml` accepts (all optional). `preset` fills only the fields the row
@@ -50,7 +57,7 @@ leaves unset; an explicit field always wins:
 | `url` | `$DSH_WEB_URL` or `http://127.0.0.1:19387` | Advertised base URL written to the endpoint file. |
 | `endpointFile` | `$DSH_HOME/mcp/dsh-mcp-endpoint.json` | Where connection details are published. |
 | `writeEndpointFile` | `true` | Publish the endpoint file at all. |
-| `allowConnectionAuth` | `true` | Also accept requests admitted by `ctx.connection`. |
+| `allowConnectionAuth` | `true` | Also accept requests admitted by `ctx.connection.admit` (DSH 0.2.2-rc.*: `connection.requestRejection`). |
 | `defaultCwd` | Harness default | Working directory for sessions started without `cwd`. |
 | `defaultModel` | Harness default model | `{ provider, model, reasoningEffort? }` for **newly started** sessions without an explicit `model`. A continued session keeps the model it already runs. |
 | `turnTimeoutMs` | `1800000` | Default wait ceiling for a tool call that waits for a turn. Reaching it stops the wait, never the turn. |

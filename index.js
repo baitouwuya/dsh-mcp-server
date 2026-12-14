@@ -28,6 +28,7 @@ import { McpGateway, SERVER_NAME } from './lib/protocol.js'
 import { registerDshTools } from './lib/dsh-tools-bridge.js'
 import { groupOwnedSessions } from './lib/workspace-grouping.js'
 import { errorText, sessionIdOf } from './lib/dsh-contracts.js'
+import { readHostVersion } from './lib/dsh-host-version.js'
 
 /** Package identity used by the profile row and the reported server version. */
 const { name: PACKAGE_NAME, version: VERSION } = JSON.parse(
@@ -227,14 +228,24 @@ export function apply(ctx, config = {}) {
    *
    * The listener is usually bound after this plugin applies, and its port is often
    * OS-assigned (`port: 0`), so the configured URL and `DSH_WEB_URL` come first and
-   * the running `webServer` — its own `protocol`/`host`/`port` — is the authoritative
-   * fallback. The static default is only a last resort for embedded hosts.
+   * the running `webServer` is the authoritative fallback: its `getOrigin()`
+   * canonicalizes IPv6 and mapped loopback spellings, and `protocol`/`host`/`port`
+   * cover an older carrier without that method. The static default is only a
+   * last resort for embedded hosts.
    */
   const resolveBaseUrl = () => {
     if (typeof config.url === 'string' && config.url) return config.url.replace(/\/$/, '')
     const fromEnv = process.env.DSH_WEB_URL
     if (fromEnv) return fromEnv.replace(/\/$/, '')
     const carrier = ctx.get('webServer')
+    if (typeof carrier?.getOrigin === 'function') {
+      try {
+        const origin = carrier.getOrigin()
+        if (typeof origin === 'string' && origin) return origin.replace(/\/$/, '')
+      } catch {
+        // Not bound yet, or a bind address no URL can express: the fields fall back.
+      }
+    }
     const port = Number(carrier?.port)
     if (Number.isFinite(port) && port > 0) {
       const protocol = typeof carrier?.protocol === 'string' && carrier.protocol.endsWith(':')
@@ -282,6 +293,18 @@ export function apply(ctx, config = {}) {
   const startedAt = Date.now()
   /** Identity of this activation; a dispose only removes the endpoint file this activation wrote. */
   const instanceId = randomUUID()
+  /**
+   * The running DSH release, when the Host declares one.
+   *
+   * Kept apart from `VERSION` (this plugin's package version): `dshVersion` in
+   * `dsh_status` is the Host release, not the adapter's own version.
+   * Resolved lazily because `clientModules` may compose after this row.
+   */
+  let knownHostVersion
+  const hostVersion = () => {
+    if (knownHostVersion === undefined) knownHostVersion = readHostVersion(ctx)
+    return knownHostVersion
+  }
   /** What the DSH-facing tool surface looks like right now, for `dsh_status` and the settings page. */
   const dshToolsState = { names: [], published: [], via: undefined }
   const dshTools = () => ({
@@ -438,7 +461,8 @@ export function apply(ctx, config = {}) {
     defaultCwd: typeof config.defaultCwd === 'string' && config.defaultCwd ? resolve(config.defaultCwd) : undefined,
     turnTimeoutMs,
     maxConcurrentTurns,
-    dshVersion: VERSION,
+    serverVersion: VERSION,
+    hostVersion: hostVersion(),
     dshHome,
     endpoint: endpointUrl,
     startedAt,
@@ -478,17 +502,59 @@ export function apply(ctx, config = {}) {
 
   const connection = ctx.get('connection')
 
+  /** One header from a Node headers record or a Fetch Headers object. */
+  function headerValue(headers, name) {
+    if (!headers) return undefined
+    if (typeof headers.get === 'function') return headers.get(name) ?? undefined
+    const value = headers[name]
+    return typeof value === 'string' ? value : Array.isArray(value) ? value[0] : undefined
+  }
+
+  /**
+   * Ask the Host's connection service to admit one request.
+   *
+   * DSH 0.3.0-rc.2: `connection.admit(request)` returns a PeerAdmission —
+   * either `{ peer }` or `{ rejection: 401 | 403 | 503 }` — after applying the
+   * Host/Origin fence and every registered credential verifier. DSH 0.2.2-rc.*:
+   * `connection.requestRejection(request)` answered `undefined` for an admitted
+   * request and a status otherwise. The newer API wins; the older is the
+   * compatibility fallback.
+   *
+   * @returns `{ ok, peer?, status? }`, or undefined when no connection API exists.
+   */
+  function connectionAdmit(req) {
+    if (!connection) return undefined
+    try {
+      if (typeof connection.admit === 'function') {
+        const admission = connection.admit({
+          headers: req.headers,
+          ...(typeof req.method === 'string' ? { method: req.method } : {}),
+          ...(typeof req.url === 'string' ? { url: req.url } : {}),
+          ...(req.signal ? { signal: req.signal } : {}),
+          ...(req.socket && typeof req.socket.destroyed === 'boolean' ? { socket: req.socket } : {}),
+        })
+        if (admission && typeof admission === 'object' && Object.hasOwn(admission, 'peer')) {
+          return { ok: true, peer: admission.peer }
+        }
+        return { ok: false, status: typeof admission?.rejection === 'number' ? admission.rejection : 401 }
+      }
+      if (typeof connection.requestRejection === 'function') {
+        const rejection = connection.requestRejection({ headers: req.headers })
+        return rejection === undefined ? { ok: true } : { ok: false, status: rejection }
+      }
+    } catch (error) {
+      log('debug', 'connection admission failed', { error: error instanceof Error ? error.message : String(error) })
+    }
+    return undefined
+  }
+
   /** Authorize one inbound request: bearer token first, then Harness connection trust. */
   function authorize(req, url) {
     const presented = readPresentedToken(req)
     if (tokensMatch(presented, token)) return { ok: true, peer: 'token' }
     if (allowConnectionAuth && connection) {
-      try {
-        const rejection = connection.requestRejection({ headers: req.headers })
-        if (rejection === undefined) return { ok: true, peer: 'connection' }
-      } catch (error) {
-        log('debug', 'connection admission failed', { error: error instanceof Error ? error.message : String(error) })
-      }
+      const admission = connectionAdmit(req)
+      if (admission?.ok) return { ok: true, peer: 'connection' }
     }
     return {
       ok: false,
@@ -515,11 +581,8 @@ export function apply(ctx, config = {}) {
     if (!browserRequest) return true
     if (site === 'cross-site') return false
     if (connection) {
-      try {
-        return connection.requestRejection({ headers: req.headers }) === undefined
-      } catch (error) {
-        log('debug', 'configuration admission failed', { error: error instanceof Error ? error.message : String(error) })
-      }
+      const admission = connectionAdmit(req)
+      if (admission !== undefined) return admission.ok
     }
     if (typeof origin === 'string' && typeof req.headers?.host === 'string') {
       try {
@@ -579,7 +642,44 @@ export function apply(ctx, config = {}) {
     return [...new Set(normalized)]
   })()
 
-  const disposeRoute = ctx.webServer.register({ kind: 'exact', path, handler })
+  /**
+   * Let an operator-named configuration Origin reach the handler on DSH 0.3.0-rc.2.
+   *
+   * Every matched WebServer route now passes `webserver/authorize` before its
+   * handler, and Connection's listener there refuses an Origin that does not
+   * equal the Host. That is earlier than this plugin can align an
+   * `allowedConfigOrigins` entry, so the request would never reach the handler.
+   * Allow exactly that request to proceed; the handler still performs the
+   * loopback check, the aligned Host/Origin fence and the credential check in
+   * `configTrust`. Older Harness releases have no such event, so it is inert.
+   */
+  if (allowedConfigOrigins.length > 0 && typeof ctx.on === 'function') {
+    ctx.effect(() => {
+      const off = ctx.on('webserver/authorize', (request, policy) => {
+        if (policy !== 'anonymous') return undefined
+        let pathname
+        try {
+          pathname = request?.url instanceof URL
+            ? request.url.pathname
+            : new URL(String(request?.url), 'http://x').pathname
+        } catch {
+          return undefined
+        }
+        if (pathname !== configPath) return undefined
+        const origin = headerValue(request?.headers, 'origin')
+        if (typeof origin !== 'string' || !allowedConfigOrigins.includes(origin)) return undefined
+        return { kind: 'allow' }
+      }, { prepend: true })
+      return () => { if (typeof off === 'function') off() }
+    }, 'dsh-mcp-server: allowed configuration origins')
+  }
+
+  // DSH 0.3.0-rc.2 gives every route a required default: WebServer would refuse
+  // the request before this handler runs. This route owns its bearer-token check
+  // (plus the optional connection admission) itself, so it is declared anonymous;
+  // Connection's Host/Origin source checks still run for anonymous routes. Older
+  // Harness releases ignore the extra field.
+  const disposeRoute = ctx.webServer.register({ kind: 'exact', path, auth: 'anonymous', handler })
 
   /**
    * Whether the Web client half is being served for this package.
@@ -612,6 +712,7 @@ export function apply(ctx, config = {}) {
     return {
       package: PACKAGE_NAME,
       version: VERSION,
+      dshVersion: hostVersion() ?? null,
       entryId,
       exposeToDsh,
       exposeToDshMode,
@@ -771,6 +872,10 @@ export function apply(ctx, config = {}) {
     ? ctx.webServer.register({
       kind: 'exact',
       path: configPath,
+      // Same route-level auth contract as the MCP route: the handler owns its
+      // loopback/Host/Origin/credential fence via `configTrust`, while the
+      // WebServer's default would refuse it before the handler runs.
+      auth: 'anonymous',
       handler: createConfigHandler({
         snapshot: configSnapshot,
         write: writeDshSurface,
@@ -818,6 +923,7 @@ export function apply(ctx, config = {}) {
       path,
       pid: process.pid,
       version: VERSION,
+      dshVersion: hostVersion() ?? null,
       serverName: SERVER_NAME,
       instanceId,
       startedAt: new Date(startedAt).toISOString(),
@@ -955,6 +1061,8 @@ export function apply(ctx, config = {}) {
   log('info', 'listening', {
     endpoint: endpointUrl,
     path,
+    version: VERSION,
+    dshVersion: hostVersion() ?? null,
     auth: configuredToken ? 'configured bearer token' : 'generated bearer token',
     tools: capabilities.tools.length,
     preset: configPreset,

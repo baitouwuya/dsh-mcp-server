@@ -91,8 +91,10 @@ Content-Type: application/json
 令牌来自 `dsh-mcp-endpoint.json`；比较时对两边做哈希，是常量时间的。`x-dsh-mcp-token` 是可选的
 替代请求头。查询字符串里的令牌一律不接受；缺失或错误的令牌返回 401，并带
 `WWW-Authenticate: Bearer realm="dsh-mcp"`。当宿主暴露 `connection` 服务且 `allowConnectionAuth`
-不为 false 时，通过 Harness 连接栅栏的调用方可以不带头。`x-dsh-mcp-client` 只用于归因，从不用于
-鉴权：任何持有令牌的调用方都可以自报身份。
+不为 false 时，通过 Harness 连接准入（0.3 起为 `connection.admit`，旧版为 `connection.requestRejection`）
+的调用方可以不带头。0.3.0-rc.2 的 Web 服务器路由默认要求 `auth: 'required'`，因此本插件的两条路由都
+显式声明 `auth: 'anonymous'`：来源（Host/Origin）检查仍由 Connection 执行，令牌（或回环配置路由的凭据）
+检查仍由本插件执行。`x-dsh-mcp-client` 只用于归因，从不用于鉴权：任何持有令牌的调用方都可以自报身份。
 
 ## 会话与传输
 

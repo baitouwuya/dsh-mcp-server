@@ -132,8 +132,9 @@ The [docs index](docs/README.md) lists both languages.
 
 ## Status
 
-Version **1.2.4**, checked against **DSH 0.2.2-rc.2** (Cordis 4.1.0): 26 MCP tools, 2 resources, 1 resource
-template, 330 offline checks plus live HTTP and stdio suites. Host-only, zero dependencies, MIT.
+Version **1.3.0**, checked against **DSH 0.3.0-rc.2** (Cordis 4.2.0): 26 MCP tools, 2 resources, 1 resource
+template, 343 offline checks plus live HTTP and stdio suites. Host-only, zero dependencies, MIT.
+Route-level `auth`, `connection.admit` and `webserver/authorize` now follow the 0.3 contract, with a 0.2.2-rc.* fallback (older releases ignore `auth` and keep `requestRejection`).
 DSH ships its own MCP client (0.2.1+, re-checked on 0.2.2-rc.1), so besides this plugin's built-in front door the Harness can
 connect to this endpoint directly — see
 [Connecting DSH's own MCP client](docs/en/dsh-local.md#connecting-dshs-own-mcp-client).

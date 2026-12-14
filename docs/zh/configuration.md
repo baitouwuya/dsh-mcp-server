@@ -32,6 +32,11 @@
 连接防护被拒绝，请求体必须是 `application/json`，未知字段会被拒绝，超大的请求体会得到 `413`
 而不是被重置套接字。不发送 `Origin` 的本地工具仍然可以 POST JSON。
 
+在 DSH 0.3.0-rc.2 中，每条 WebServer 路由都会先按 `auth` 规则准入再进入处理器，默认是 `required`。
+本插件注册的两条路由都声明 `auth: 'anonymous'` 并保留各自的检查：`/mcp` 的持有者令牌，以及配置路由
+通过 `connection.admit` 完成的回环、Host/Origin 与凭据栅栏。Connection 对匿名路由的来源检查仍然执行；
+`allowedConfigOrigins` 命中的来源会先经 `webserver/authorize` 放行，再由处理器在检查凭据之前对齐 Origin。
+
 ## 插件包行字段
 
 `cordis.patch.yml` 中的插件包行接受以下字段（全部可选）。`preset` 只填充行里没有显式设置过的字段；显式字段总是优先：
@@ -45,7 +50,7 @@
 | `url` | `$DSH_WEB_URL` 或 `http://127.0.0.1:19387` | 写入端点文件的对外基础 URL。 |
 | `endpointFile` | `$DSH_HOME/mcp/dsh-mcp-endpoint.json` | 连接详情的发布位置。 |
 | `writeEndpointFile` | `true` | 是否发布端点文件。 |
-| `allowConnectionAuth` | `true` | 同时接受由 `ctx.connection` 放行的请求。 |
+| `allowConnectionAuth` | `true` | 同时接受由 `ctx.connection.admit` 放行的请求（DSH 0.2.2-rc.*：`connection.requestRejection`）。 |
 | `defaultCwd` | Harness 默认值 | 未指定 `cwd` 启动的会话的工作目录。 |
 | `defaultModel` | Harness 默认模型 | **新启动**且未显式指定 `model` 的会话所用的 `{ provider, model, reasoningEffort? }`。继续的会话保持它已在运行的模型。 |
 | `turnTimeoutMs` | `1800000` | 等待回合的工具调用的默认等待上限。到达它只会停止等待，绝不会停止回合。 |
