@@ -516,6 +516,58 @@ try {
     })
   })
 
+  // --- slow-reply transport ----------------------------------------------------
+  // The row decides how a reply that outlives `streamAfterMs` is kept alive, and
+  // `dsh_status` shows the decision, so it can be verified without a slow call.
+  const transportOf = async (label, applyOptions) => {
+    const harness = await createPluginHarness({ label, applyOptions })
+    try {
+      return (await harness.call('dsh_status')).transport
+    } finally {
+      await harness.close()
+    }
+  }
+  const defaultTransport = (await call('dsh_status', {})).transport
+  const jsonTransport = await transportOf('transport-json', { slowReply: 'json', streamAfterMs: 2500, keepAliveMs: 5000 })
+  const clampedTransport = await transportOf('transport-clamped', { slowReply: 'sse', streamAfterMs: 999_999_999, keepAliveMs: 1 })
+  const ignoredTransport = await transportOf('transport-ignored', { streamAfterMs: '10', keepAliveMs: 'soon' })
+  const heldTransport = await transportOf('transport-held', { streamAfterMs: 0 })
+  await check('dsh_status reports how a slow reply is kept alive', () => {
+    assert.deepEqual(defaultTransport, { slowReply: 'event-stream', streamAfterMs: 10_000, keepAliveMs: 15_000 })
+    assert.deepEqual(jsonTransport, { slowReply: 'json', streamAfterMs: 2500, keepAliveMs: 5000 })
+  })
+  await check('malformed slow-reply settings fall back to the default or are clamped', () => {
+    assert.deepEqual(clampedTransport, { slowReply: 'event-stream', streamAfterMs: 240_000, keepAliveMs: 1000 })
+    assert.deepEqual(ignoredTransport, { slowReply: 'event-stream', streamAfterMs: 10_000, keepAliveMs: 15_000 })
+    assert.equal(heldTransport.streamAfterMs, 0, '0 keeps a slow reply as one held body')
+  })
+
+  // The same row on the wire: a tool call that outlives the window is answered as
+  // keep-alive JSON even to a caller that asked for an event stream.
+  const wire = await createPluginHarness({ label: 'transport-wire', applyOptions: { slowReply: 'json', streamAfterMs: 100, keepAliveMs: 1000 } })
+  let wireReply
+  try {
+    const started = await wire.call('dsh_run_prompt', { prompt: PROMPT, cwd: '/tmp' })
+    wire.setRunning(true)
+    wire.setHang(true)
+    const response = await fetch(wire.configUrl.replace(/-config$/, ''), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', authorization: 'Bearer integration-token' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'dsh_wait_session', arguments: { sessionId: started.sessionId, timeoutMs: 1000 } } }),
+    })
+    wireReply = { type: response.headers.get('content-type'), length: response.headers.get('content-length'), body: await response.text() }
+  } finally {
+    await wire.close()
+  }
+  await check('a configured slowReply reaches the wire as keep-alive JSON', () => {
+    assert.match(wireReply.type, /^application\/json/)
+    assert.equal(wireReply.length, null, 'the reply was opened before its length was known')
+    assert.match(wireReply.body, /^ +\{/, 'whitespace leads up to the one JSON value')
+    const result = JSON.parse(wireReply.body).result
+    const waited = result.structuredContent ?? JSON.parse(result.content[0].text)
+    assert.equal(waited.status, 'timedOut')
+  })
+
   await check('the configuration route accepts a preset patch', () => {
     assert.equal(presetWrite.ok, true)
     assert.equal(configEdits().at(-1).next.preset, 'strict')

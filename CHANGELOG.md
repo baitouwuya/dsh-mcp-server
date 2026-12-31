@@ -3,6 +3,39 @@
 Notable changes to `dsh-mcp-btwy`. Older releases are listed on
 [GitHub Releases](https://github.com/baitouwuya/dsh-mcp-server/releases).
 
+## [Unreleased]
+
+### Added
+
+- `slowReply: json` keeps a slow reply alive without an event stream. A reply still pending after
+  `streamAfterMs` goes out as one `application/json` body: status line and headers at once, a single
+  space every `keepAliveMs`, then the JSON-RPC response. Whitespace ahead of a JSON value is
+  insignificant, so every client reads it, with or without SSE support. The default stays `event-stream`.
+- `streamAfterMs` and `keepAliveMs` are row settings now; `streamAfterMs: 0` never opens a reply early.
+- `dsh_status` reports the three values as `transport`.
+
+### Fixed
+
+- Upgrade hazard from 1.0.0 / 1.0.1. The stdio bridge of those releases asks for `text/event-stream`
+  and then parses the body as JSON, so a bridge process that outlives the upgrade — or a harness
+  configuration that still launches the old file — failed every call longer than 10 s with
+  `Unexpected token ':'` while short calls kept working. The hazard is documented in
+  `docs/en/protocol.md`, and `slowReply: json` serves such a bridge until the harness that launched it
+  is restarted.
+- A response JSON cannot carry — a BigInt, a cycle, a `toJSON` that yields nothing — is answered with a
+  JSON-RPC `-32603` error in every reply form. Before, an early-opened reply was left open with its
+  keep-alive already stopped, so the caller waited on a reply that would never end, and a plain reply
+  escaped the handler. A thrown value that cannot be described no longer escapes either.
+- The slow timer and the keep-alive interval are cleared on every exit path and the moment the caller
+  hangs up. The route validates `streamAfterMs` and `keepAliveMs` itself: a value that is not a positive
+  number, or one a timer cannot hold, no longer turns into a 1 ms timer.
+- The stdio bridge answers every request exactly once on a streamed reply. A stream that closed
+  without a `message` event left the caller without any reply; it is answered with a `-32000` error
+  now, and so is a stream whose only message is not JSON or cannot be printed. A connection that broke
+  right after the reply added a second, failed message for the same id, and a stream that repeated its
+  reply was forwarded twice; neither happens any more. Only the answer that carries the request's id
+  is forwarded: another call's answer ahead of it no longer displaces it.
+
 ## [1.3.0] - 2026-12-15
 
 ### Changed

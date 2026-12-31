@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * The stdio bridge against a stub endpoint: both reply forms, and the endpoint
+ * The stdio bridge against a stub endpoint: every reply form, and the endpoint
  * file being re-read between calls.
  *
  * The bridge is what a stdio-only harness (Claude Code, Codex, Cursor) launches,
@@ -26,7 +26,13 @@ const checks = []
  * Start one stub endpoint.
  *
  * @param marker - value echoed back in `result.marker`, identifying this stub.
- * @param form - `json` for a plain body, `sse` for the streaming reply form.
+ * @param form - `json` for a plain body, `sse` for the streaming reply form,
+ *   `padded` for the keep-alive JSON form of `slowReply: 'json'`, `sse-empty`
+ *   for a stream that closes without a message, `sse-drop` for a stream whose
+ *   connection breaks right after its message, `sse-twice` for a stream that
+ *   repeats its message, `sse-broken` for a stream whose only message is not JSON,
+ *   `sse-stray` for a stream that carries another call's answer and a bare `null`
+ *   ahead of the right one, `sse-deep` for an answer nested too deep to be printed.
  */
 async function stub(marker, form) {
   const server = createServer((req, res) => {
@@ -35,12 +41,57 @@ async function stub(marker, form) {
     req.on('end', () => {
       const message = JSON.parse(body)
       const payload = { jsonrpc: '2.0', id: message.id ?? null, result: { marker, method: message.method } }
+      if (form === 'sse-empty') {
+        res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store' })
+        res.write(': open\n\n')
+        setTimeout(() => res.end(': keep-alive\n\n'), 40)
+        return
+      }
+      if (form === 'sse-stray') {
+        const stray = { jsonrpc: '2.0', id: (message.id ?? 0) + 1000, result: { marker: 'WRONG' } }
+        res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store' })
+        res.end(`: open\n\nevent: message\ndata: ${JSON.stringify(stray)}\n\nevent: message\ndata: null\n\nevent: message\ndata: ${JSON.stringify(payload)}\n\n`)
+        return
+      }
+      if (form === 'sse-deep') {
+        const depth = 20_000
+        const deep = `{"jsonrpc":"2.0","id":${JSON.stringify(message.id ?? null)},"result":${'{"a":'.repeat(depth)}1${'}'.repeat(depth)}}`
+        res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store' })
+        res.end(`: open\n\nevent: message\ndata: ${deep}\n\n`)
+        return
+      }
+      if (form === 'sse-twice') {
+        const event = `event: message\ndata: ${JSON.stringify(payload)}\n\n`
+        res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store' })
+        res.end(`: open\n\n${event}${event}`)
+        return
+      }
+      if (form === 'sse-broken') {
+        res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store' })
+        res.end(': open\n\nevent: message\ndata: {"jsonrpc":"2.0","id":\n\n')
+        return
+      }
+      if (form === 'sse-drop') {
+        res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store' })
+        res.write(`: open\n\nevent: message\ndata: ${JSON.stringify(payload)}\n\n`)
+        setTimeout(() => res.socket.destroy(), 40)
+        return
+      }
       if (form === 'sse') {
         res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store' })
         res.write(': open\n\n')
         setTimeout(() => {
           res.write(`: keep-alive\n\nevent: message\ndata: ${JSON.stringify(payload)}\n\n`)
           res.end()
+        }, 40)
+        return
+      }
+      if (form === 'padded') {
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+        res.write(' ')
+        setTimeout(() => {
+          res.write(' ')
+          res.end(JSON.stringify(payload))
         }, 40)
         return
       }
@@ -58,6 +109,13 @@ const endpointFile = join(dir, 'endpoint.json')
 const jsonA = await stub('A', 'json')
 const jsonB = await stub('B', 'json')
 const sse = await stub('SSE', 'sse')
+const padded = await stub('PADDED', 'padded')
+const sseEmpty = await stub('EMPTY', 'sse-empty')
+const sseDrop = await stub('DROP', 'sse-drop')
+const sseTwice = await stub('TWICE', 'sse-twice')
+const sseBroken = await stub('BROKEN', 'sse-broken')
+const sseStray = await stub('STRAY', 'sse-stray')
+const sseDeep = await stub('DEEP', 'sse-deep')
 
 const env = { ...process.env }
 delete env.DSH_MCP_URL
@@ -92,6 +150,16 @@ async function request(id) {
   throw new Error(`timed out waiting for response ${id}; stderr=${stderr}`)
 }
 
+/** How many lines the bridge has printed for one id so far. */
+function printedFor(id) {
+  let count = 0
+  for (const line of stdout.split('\n')) {
+    if (!line.trim()) continue
+    try { if (JSON.parse(line).id === id) count += 1 } catch { /* not a message */ }
+  }
+  return count
+}
+
 try {
   await pointAt(jsonA.url)
   const first = await request(1)
@@ -107,10 +175,57 @@ try {
   const third = await request(3)
   assert.equal(third.result.marker, 'SSE')
   checks.push('an event-stream reply is parsed and forwarded as one message')
+
+  await pointAt(padded.url)
+  const fourth = await request(4)
+  assert.equal(fourth.result.marker, 'PADDED')
+  checks.push('a keep-alive JSON reply is forwarded as one message')
+
+  await pointAt(sseEmpty.url)
+  const fifth = await request(5)
+  assert.equal(fifth.error.code, -32000)
+  assert.match(fifth.error.message, /ended without a response/)
+  checks.push('an event stream that closes without a message is answered with an error, not silence')
+
+  await pointAt(sseDrop.url)
+  const sixth = await request(6)
+  assert.equal(sixth.result.marker, 'DROP')
+  await new Promise((resolve) => setTimeout(resolve, 300))
+  assert.equal(printedFor(6), 1, 'a broken connection after the reply must not add a second message')
+  checks.push('a connection that breaks after the reply does not produce a second message')
+
+  await pointAt(sseTwice.url)
+  const seventh = await request(7)
+  assert.equal(seventh.result.marker, 'TWICE')
+  await new Promise((resolve) => setTimeout(resolve, 300))
+  assert.equal(printedFor(7), 1, 'a repeated reply must be forwarded once')
+  checks.push('a stream that repeats its reply is forwarded as one message')
+
+  await pointAt(sseBroken.url)
+  const eighth = await request(8)
+  assert.equal(eighth.error.code, -32000)
+  assert.match(eighth.error.message, /ended without a response/)
+  await new Promise((resolve) => setTimeout(resolve, 300))
+  assert.equal(printedFor(8), 1)
+  checks.push('a stream whose only message is not JSON is answered with one error')
+
+  await pointAt(sseStray.url)
+  const ninth = await request(9)
+  assert.equal(ninth.result.marker, 'STRAY', 'the answer that carries this id is the one forwarded')
+  await new Promise((resolve) => setTimeout(resolve, 300))
+  assert.equal(printedFor(9), 1)
+  assert.equal(printedFor(1009), 0, 'an answer to some other id is not passed on')
+  checks.push('another call\'s answer or a bare null ahead of the reply does not displace it')
+
+  await pointAt(sseDeep.url)
+  await request(10)
+  await new Promise((resolve) => setTimeout(resolve, 300))
+  assert.equal(printedFor(10), 1, 'an answer that cannot be printed is replaced by one error, not by silence')
+  checks.push('an answer nested too deep to print still gets exactly one message')
 } finally {
   child.stdin.end()
   child.kill('SIGKILL')
-  for (const { server } of [jsonA, jsonB, sse]) server.close()
+  for (const { server } of [jsonA, jsonB, sse, padded, sseEmpty, sseDrop, sseTwice, sseBroken, sseStray, sseDeep]) server.close()
   await rm(dir, { recursive: true, force: true })
 }
 

@@ -78,6 +78,9 @@
 | `dsh-work-sync` → `syncWaitMs` | `120000` | 等待同伴的报告多久之后，告知提问方对方仍在工作。 |
 | `dsh-work-sync` → `syncMaxPeers` | `3` | 一轮最多可以问多少个同伴。 |
 | `maxBodyBytes` | `8388608` | MCP 端点的请求体上限。 |
+| `slowReply` | `event-stream` | 在 `streamAfterMs` 之后仍未完成的回复所采用的形态。`event-stream`：`Accept` 里带有 `text/event-stream` 的调用方被切换为事件流，其他调用方得到一个保持到结束的 JSON 应答。`json`：所有调用方都得到一个 `application/json` 应答，响应头立即发出，并在 JSON 值之前用 JSON 空白保活——只要 1.0.0 / 1.0.1 的 stdio 桥可能仍在运行就应使用它，因为那个桥会请求它无法解析的事件流（见[会话与传输](protocol.md#会话与传输)）。未知的取值按默认值处理。 |
+| `streamAfterMs` | `10000` | 一次调用运行多久之后提前打开它的回复。`0` 表示从不提前打开：与 1.0.1 及更早版本一样，是一个保持到结束的 JSON 应答。上限为 `240000`；负数或非数字会被忽略。 |
+| `keepAliveMs` | `15000` | 回复被提前打开之后两次保活之间的间隔。会被钳制在 `1000`–`120000` 之间；非数字会被忽略。 |
 | `configMaxBodyBytes` | `4096` | 回环配置路由的请求体上限。有意与 `maxBodyBytes` 分开：该路由只会收到开关补丁，因此保持小得多的上限。会被钳制在 1 KB - 1 MB 之间；超出范围的值（或非数字）会被忽略。 |
 | `instructions` | 内置文本 | 替换交给调用方模型的说明文本。 |
 
