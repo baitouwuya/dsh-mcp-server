@@ -29,6 +29,12 @@ Notable changes to `dsh-mcp-btwy`. Older releases are listed on
 - The slow timer and the keep-alive interval are cleared on every exit path and the moment the caller
   hangs up. The route validates `streamAfterMs` and `keepAliveMs` itself: a value that is not a positive
   number, or one a timer cannot hold, no longer turns into a 1 ms timer.
+- The stdio bridge answers every request exactly once on a streamed reply. A stream that closed
+  without a `message` event left the caller without any reply; it is answered with a `-32000` error
+  now, and so is a stream whose only message is not JSON or cannot be printed. A connection that broke
+  right after the reply added a second, failed message for the same id, and a stream that repeated its
+  reply was forwarded twice; neither happens any more. Only the answer that carries the request's id
+  is forwarded: another call's answer ahead of it no longer displaces it.
 
 ## [1.3.0] - 2026-12-15
 

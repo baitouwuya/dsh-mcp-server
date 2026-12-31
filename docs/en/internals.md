@@ -107,7 +107,7 @@ node test/integration/schedule-tools.mjs           # 14 checks: schedule creatio
 node test/mcp-conformance-test.mjs                 # 26 checks: protocol versions, methods, errors, auth
 node test/client-half-test.mjs         # 40 checks: the browser half's bundle page, its row page, its route
 node test/streaming-transport-test.mjs  # 25 checks: the JSON reply, the SSE reply with keep-alives, a JSON-only client, a streamed error, the keep-alive JSON form, responses JSON cannot carry, a caller that hangs up, timer limits
-node test/stdio-stream-test.mjs         # 4 checks: the bridge parses an event stream and a keep-alive JSON reply, and re-reads the endpoint file
+node test/stdio-stream-test.mjs         # 10 checks: the bridge parses an event stream and a keep-alive JSON reply, answers exactly once a stream that ends early, breaks, repeats itself, is not JSON, carries a stray answer or one it cannot print, and re-reads the endpoint file
 node test/stdio-bridge-test.mjs        # 4 checks, needs a RUNNING Harness (one real delegated turn)
 node test/live-e2e-test.mjs            # 46 checks over HTTP: protocol, resources, all twenty-six tools,
                                        # archive/unarchive, permission presets, commands, error paths,

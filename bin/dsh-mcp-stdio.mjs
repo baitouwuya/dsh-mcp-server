@@ -77,6 +77,15 @@ function resolveEndpoint() {
 
 const log = (...parts) => process.stderr.write(STDERR_PREFIX + parts.join(' ') + '\n')
 
+/** Describe any thrown value without assuming it is an Error, or even printable. */
+function errorText(error) {
+  try {
+    return typeof error?.message === 'string' && error.message ? error.message : String(error)
+  } catch {
+    return 'an error that cannot be described'
+  }
+}
+
 /** Parents that name a runtime rather than the agent that launched this bridge. */
 const RUNTIME_PARENTS = new Set([
   'node', 'nodejs', 'bun', 'deno', 'python', 'python3', 'sh', 'bash', 'zsh', 'env',
@@ -214,9 +223,36 @@ async function forward(message) {
     if (contentType.includes('text/event-stream')) {
       // The endpoint streams a slow call's reply: keep-alive comments while the
       // tool runs, then the JSON-RPC response as one `message` event.
-      await readEventStream(response, (payload) => {
-        if (isRequest) writeMessage(payload)
-      })
+      let forwarded = false
+      try {
+        await readEventStream(response, (payload) => {
+          if (!isRequest) return
+          const isObject = payload !== null && typeof payload === 'object' && !Array.isArray(payload)
+          if (isObject && 'method' in payload) {
+            // The endpoint's own notification or request: passed on as it comes.
+            writeMessage(payload)
+            return
+          }
+          // Anything else can only be an answer, and this call has exactly one:
+          // the first that carries its id. A stray or repeated one is dropped.
+          if (forwarded || !isObject || payload.id !== id) {
+            log('discarding an event-stream reply that does not answer this request')
+            return
+          }
+          writeMessage(payload)
+          // Only now: a reply that could not be written has not been given.
+          forwarded = true
+        })
+      } catch (error) {
+        // A read that fails after the reply went out must not add a second
+        // message for the same id; before it, the failure is the reply.
+        if (!forwarded) throw error
+        log(`event stream failed after its reply: ${errorText(error)}`)
+        return
+      }
+      // A stream that closes without a message would leave the caller waiting
+      // for a reply that can no longer arrive.
+      if (isRequest && !forwarded) writeMessage(unreachableError(id, 'the event stream ended without a response'))
       return
     }
     const text = await response.text()
@@ -229,8 +265,13 @@ async function forward(message) {
     else if (isRequest) writeMessage(unreachableError(id, `HTTP ${response.status} with an empty body`))
   } catch (error) {
     if (!isRequest) return
-    const detail = error?.name === 'AbortError' ? 'the request timed out' : (error?.message ?? String(error))
-    writeMessage(unreachableError(id, detail))
+    let timedOut = false
+    try {
+      timedOut = error?.name === 'AbortError'
+    } catch {
+      // A value that cannot even be inspected is described below.
+    }
+    writeMessage(unreachableError(id, timedOut ? 'the request timed out' : errorText(error)))
   } finally {
     clearTimeout(timer)
     if (isRequest) inFlight.delete(String(id))
