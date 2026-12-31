@@ -81,7 +81,7 @@ node test/integration/config-and-grouping.mjs      # 37 checks: config route, pr
 node test/integration/schedule-tools.mjs           # 14 checks: schedule creation, reading, updates, delivery
 node test/mcp-conformance-test.mjs                 # 26 checks: protocol versions, methods, errors, auth
 node test/client-half-test.mjs         # 40 checks: the browser half's bundle page, its row page, its route
-node test/streaming-transport-test.mjs  # 15 checks: the JSON reply, the SSE reply with keep-alives, a JSON-only client, a streamed error, the keep-alive JSON form
+node test/streaming-transport-test.mjs  # 25 checks: the JSON reply, the SSE reply with keep-alives, a JSON-only client, a streamed error, the keep-alive JSON form, responses JSON cannot carry, a caller that hangs up, timer limits
 node test/stdio-stream-test.mjs         # 4 checks: the bridge parses an event stream and a keep-alive JSON reply, and re-reads the endpoint file
 node test/stdio-bridge-test.mjs        # 4 checks, needs a RUNNING Harness (one real delegated turn)
 node test/live-e2e-test.mjs            # 46 checks over HTTP: protocol, resources, all twenty-six tools,

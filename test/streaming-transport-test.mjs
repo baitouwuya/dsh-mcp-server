@@ -237,5 +237,152 @@ try {
   unknownForm.server.close()
 }
 
+/** What `promise` settles to, or `{ pending: true }` when it is still open after `ms`. */
+const settlesWithin = (promise, ms) => Promise.race([
+  promise.then((value) => ({ value }), (error) => ({ error })),
+  new Promise((resolve) => setTimeout(() => resolve({ pending: true }), ms)),
+])
+
+/** The three ways a reply goes out: held and plain, as an event stream, as keep-alive JSON. */
+const replyForms = [
+  ['plain reply', { streamAfterMs: 0 }, (body) => JSON.parse(body)],
+  ['event stream', {}, streamedPayload],
+  ['keep-alive JSON', { slowReply: 'json' }, (body) => JSON.parse(body)],
+]
+
+// A value JSON cannot carry is only discovered when the reply is written, for an
+// early-opened reply after its headers have gone. The caller must still get a
+// JSON-RPC answer for its id - never a reply that stays open, an empty body, or
+// `data: undefined`.
+const unserializable = [
+  ['a BigInt', (id) => ({ jsonrpc: '2.0', id, result: { big: 10n } })],
+  ['a cycle', (id) => { const result = {}; result.self = result; return { jsonrpc: '2.0', id, result } }],
+  ['a toJSON that yields nothing', (id) => ({ jsonrpc: '2.0', id, toJSON() { return undefined } })],
+  ['a toJSON that throws something indescribable', (id) => ({ jsonrpc: '2.0', id, toJSON() { throw Object.create(null) } })],
+]
+for (const [label, extra, read] of replyForms) {
+  for (const [what, build] of unserializable) {
+    const broken = await serve(gateway(async (message) => {
+      await new Promise((resolve) => setTimeout(resolve, 150))
+      return build(message.id)
+    }), extra)
+    try {
+      const outcome = await settlesWithin(post(broken.url, { jsonrpc: '2.0', id: 17, method: 'tools/call', params: { name: 'x', arguments: {} } }), 1500)
+      assert.equal(outcome.pending, undefined, `${label}, ${what}: the caller is not left waiting`)
+      assert.ok(outcome.value, `${label}, ${what}: expected a closed reply, got ${outcome.error}`)
+      const payload = read(outcome.value.body)
+      assert.equal(payload.id, 17, `${label}, ${what}`)
+      assert.equal(payload.error.code, -32603, `${label}, ${what}`)
+      assert.match(payload.error.message, /could not be serialized/, `${label}, ${what}`)
+    } finally {
+      broken.server.closeAllConnections?.()
+      broken.server.close()
+    }
+  }
+  checks.push(`${label}: a response JSON cannot carry is answered with a JSON-RPC error`)
+}
+
+// A thrown value that cannot be turned into text must not escape the handler:
+// the reply would stay open with nothing left to close it.
+const undescribable = [
+  ['a null-prototype object', () => Object.create(null)],
+  ['a value whose toString throws', () => ({ toString() { throw Object.create(null) } })],
+]
+for (const [label, extra, read] of replyForms) {
+  for (const [what, thrown] of undescribable) {
+    const failing = await serve(gateway(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 150))
+      throw thrown()
+    }), extra)
+    try {
+      const outcome = await settlesWithin(post(failing.url, { jsonrpc: '2.0', id: 18, method: 'tools/call', params: { name: 'x', arguments: {} } }), 1500)
+      assert.equal(outcome.pending, undefined, `${label}, ${what}: the reply is closed`)
+      assert.ok(outcome.value, `${label}, ${what}: expected a closed reply, got ${outcome.error}`)
+      const payload = read(outcome.value.body)
+      assert.equal(payload.id, 18, `${label}, ${what}`)
+      assert.equal(payload.error.code, -32603, `${label}, ${what}`)
+    } finally {
+      failing.server.closeAllConnections?.()
+      failing.server.close()
+    }
+  }
+  checks.push(`${label}: a failure that cannot be described still closes the reply with a JSON-RPC error`)
+}
+
+// A caller that hangs up while the tool is still working: the keep-alive
+// interval has to go with the connection, not with the end of the tool.
+for (const [label, extra] of [['event stream', {}], ['keep-alive JSON', { slowReply: 'json' }]]) {
+  const live = new Set()
+  let started = 0
+  const realSetInterval = globalThis.setInterval
+  const realClearInterval = globalThis.clearInterval
+  let abandoned
+  try {
+    globalThis.setInterval = (...args) => {
+      const timer = realSetInterval(...args)
+      live.add(timer)
+      started += 1
+      return timer
+    }
+    globalThis.clearInterval = (timer) => {
+      live.delete(timer)
+      return realClearInterval(timer)
+    }
+    let finished = false
+    abandoned = await serve(gateway(async (message) => {
+      await new Promise((resolve) => setTimeout(resolve, 800))
+      finished = true
+      return { jsonrpc: '2.0', id: message.id, result: { late: true } }
+    }), { ...extra, keepAliveMs: 60_000 })
+    const controller = new AbortController()
+    // The headers arrive only once the reply has been opened early, so from here
+    // the keep-alive interval is known to be running.
+    const response = await fetch(abandoned.url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 20, method: 'tools/call', params: { name: 'x', arguments: {} } }),
+      signal: controller.signal,
+    })
+    assert.equal(response.status, 200)
+    assert.equal(started, 1, 'the reply was opened early and its keep-alive is running')
+    assert.equal(live.size, 1)
+    controller.abort()
+    await response.text().catch(() => {})
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    assert.equal(finished, false, 'the tool is still running when the check is made')
+    assert.equal(live.size, 0, 'the keep-alive interval stops with the connection')
+    checks.push(`${label}: keep-alives stop as soon as the caller is gone`)
+  } finally {
+    globalThis.setInterval = realSetInterval
+    globalThis.clearInterval = realClearInterval
+    abandoned?.server.closeAllConnections?.()
+    abandoned?.server.close()
+  }
+}
+
+// Intervals a timer cannot hold or that are not positive numbers: Node would turn
+// each into a 1 ms timer, flooding the reply with keep-alives.
+for (const bad of ['soon', 0, -5, Number.NaN, 2_147_483_648, Number.POSITIVE_INFINITY]) {
+  const badInterval = await serve(slowGateway(), { slowReply: 'json', keepAliveMs: bad })
+  try {
+    const { body } = await post(badInterval.url, { jsonrpc: '2.0', id: 19, method: 'tools/call', params: { name: 'x', arguments: {} } })
+    assert.equal(body.length - body.trimStart().length, 1, `keepAliveMs ${String(bad)}: only the opening byte, no flood of keep-alives`)
+    assert.equal(JSON.parse(body).result.slow, true)
+  } finally {
+    badInterval.server.close()
+  }
+}
+checks.push('a keepAliveMs that no timer can hold falls back to a sane interval')
+
+const farAway = await serve(slowGateway(), { slowReply: 'json', streamAfterMs: 2_147_483_648 })
+try {
+  const { response, body } = await post(farAway.url, { jsonrpc: '2.0', id: 21, method: 'tools/call', params: { name: 'x', arguments: {} } })
+  assert.equal(response.headers.get('content-length'), String(Buffer.byteLength(body)), 'the reply was not opened early')
+  assert.equal(JSON.parse(body).result.slow, true)
+  checks.push('a streamAfterMs beyond what a timer can hold does not open the reply at once')
+} finally {
+  farAway.server.close()
+}
+
 for (const check of checks) console.log(`ok - ${check}`)
 console.log(`\n${checks.length} streaming transport checks passed`)

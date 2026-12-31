@@ -22,6 +22,13 @@ Notable changes to `dsh-mcp-btwy`. Older releases are listed on
   `Unexpected token ':'` while short calls kept working. The hazard is documented in
   `docs/en/protocol.md`, and `slowReply: json` serves such a bridge until the harness that launched it
   is restarted.
+- A response JSON cannot carry — a BigInt, a cycle, a `toJSON` that yields nothing — is answered with a
+  JSON-RPC `-32603` error in every reply form. Before, an early-opened reply was left open with its
+  keep-alive already stopped, so the caller waited on a reply that would never end, and a plain reply
+  escaped the handler. A thrown value that cannot be described no longer escapes either.
+- The slow timer and the keep-alive interval are cleared on every exit path and the moment the caller
+  hangs up. The route validates `streamAfterMs` and `keepAliveMs` itself: a value that is not a positive
+  number, or one a timer cannot hold, no longer turns into a 1 ms timer.
 
 ## [1.3.0] - 2026-12-15
 
