@@ -3,6 +3,26 @@
 Notable changes to `dsh-mcp-btwy`. Older releases are listed on
 [GitHub Releases](https://github.com/baitouwuya/dsh-mcp-server/releases).
 
+## [Unreleased]
+
+### Added
+
+- `slowReply: json` keeps a slow reply alive without an event stream. A reply still pending after
+  `streamAfterMs` goes out as one `application/json` body: status line and headers at once, a single
+  space every `keepAliveMs`, then the JSON-RPC response. Whitespace ahead of a JSON value is
+  insignificant, so every client reads it, with or without SSE support. The default stays `event-stream`.
+- `streamAfterMs` and `keepAliveMs` are row settings now; `streamAfterMs: 0` never opens a reply early.
+- `dsh_status` reports the three values as `transport`.
+
+### Fixed
+
+- Upgrade hazard from 1.0.0 / 1.0.1. The stdio bridge of those releases asks for `text/event-stream`
+  and then parses the body as JSON, so a bridge process that outlives the upgrade — or a harness
+  configuration that still launches the old file — failed every call longer than 10 s with
+  `Unexpected token ':'` while short calls kept working. The hazard is documented in
+  `docs/en/protocol.md`, and `slowReply: json` serves such a bridge until the harness that launched it
+  is restarted.
+
 ## [1.3.0] - 2026-12-15
 
 ### Changed

@@ -120,6 +120,17 @@ whose response headers have not arrived within `headersTimeout`, 300 s by defaul
 `fetch failed`, and `dsh_read_session` — answering in milliseconds — kept working. The body ceiling is
 8 MiB by default and `maxBodyBytes` clamps it to 1 KiB–64 MiB; an oversized body is 413 with `-32700`.
 
+An event stream only helps a caller that parses one. The stdio bridge shipped in 1.0.0 and 1.0.1 sends
+`Accept: application/json, text/event-stream` and then hands the whole body to `JSON.parse`. A bridge
+process that was started before the plugin was upgraded — or a harness configuration that still launches
+the old file — therefore fails every call longer than 10 s with `Unexpected token ':'`, while short calls
+keep working. Restart the harness that launched the bridge, or set `slowReply: json` on the row: the slow
+reply then stays `application/json`, its status line and headers still go out after 10 s, one space
+follows every 15 s, and the JSON-RPC response closes the body. Whitespace ahead of a JSON value is
+insignificant, so every client reads this form, with or without SSE support, and a client's headers or
+body timeout is held off the same way. `streamAfterMs` and `keepAliveMs` set the two intervals
+(`streamAfterMs: 0` never opens a reply early), and `dsh_status` reports all three as `transport`.
+
 Envelope validation is structural: an object with a string `method`. The `jsonrpc` member is not
 re-validated, so a message that omits it, or spells `1.0`, is still dispatched — while every response
 declares `2.0`. The protocol layer does not reject unknown `params` members; each method validates the

@@ -110,6 +110,15 @@ Content-Type: application/json
 返回的 `dsh_read_session` 一切正常。请求体默认上限 8 MiB，`maxBodyBytes` 把它夹在 1 KiB–64 MiB；
 超限返回 413 和 `-32700`。
 
+事件流只对能解析它的调用方有用。1.0.0 与 1.0.1 自带的 stdio 桥会发送
+`Accept: application/json, text/event-stream`，随后却把整个响应体交给 `JSON.parse`。因此，在插件升级之前
+启动的桥进程——或者仍然启动旧文件的宿主配置——对每个超过 10 秒的调用都会以 `Unexpected token ':'` 失败，
+而短调用一切正常。请重启启动该桥的宿主，或者在配置行上设置 `slowReply: json`：慢回复此时仍是
+`application/json`，状态行与响应头照样在 10 秒后发出，之后每 15 秒一个空格，最后由 JSON-RPC 响应收尾。
+JSON 值之前的空白没有意义，所以无论是否支持 SSE，任何客户端都能读取这种形态，客户端的响应头超时与
+响应体超时也同样不会触发。`streamAfterMs` 与 `keepAliveMs` 决定这两个间隔（`streamAfterMs: 0` 表示从不
+提前打开回复），`dsh_status` 以 `transport` 报告这三项。
+
 信封校验是结构性的：对象里必须有一个字符串 `method`。`jsonrpc` 成员不会被再次校验，所以省略它、
 或写成 `1.0` 的消息仍会被分发——但每个响应都声明 `2.0`。协议层不会拒绝未知的 `params` 成员；各方法只校验
 自己用到的字段。

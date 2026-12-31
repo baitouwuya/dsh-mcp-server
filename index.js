@@ -21,7 +21,13 @@ import { createDshCapabilities, DEFAULT_MAX_CONCURRENT_TURNS, DEFAULT_TURN_TIMEO
 import { resolveConfigPreset } from './lib/config-presets.js'
 import { createClientRegistry, DEFAULT_CLIENT_FLUSH_MS, resolveCaller } from './lib/clients.js'
 import { createConfigHandler } from './lib/config-route.js'
-import { createMcpHttpHandler } from './lib/http-route.js'
+import {
+  createMcpHttpHandler,
+  DEFAULT_KEEPALIVE_MS,
+  DEFAULT_SLOW_REPLY,
+  DEFAULT_STREAM_AFTER_MS,
+  SLOW_REPLY_FORMS,
+} from './lib/http-route.js'
 import { createInternalDelivery, MCP_MESSAGE_KIND } from './lib/dsh-delivery.js'
 import { createQuestionBroker } from './lib/questions.js'
 import { McpGateway, SERVER_NAME } from './lib/protocol.js'
@@ -112,6 +118,18 @@ export function apply(ctx, config = {}) {
   const maxConcurrentTurns = Number.isFinite(Number(config.maxConcurrentTurns))
     ? Math.max(1, Math.min(64, Math.trunc(Number(config.maxConcurrentTurns))))
     : DEFAULT_MAX_CONCURRENT_TURNS
+  // How a call that outlives `streamAfterMs` is kept alive on the wire. `json`
+  // is the form every client reads, including a stdio bridge from 1.0.0/1.0.1
+  // that is still running after an upgrade (docs/en/protocol.md).
+  const slowReply = SLOW_REPLY_FORMS.includes(config.slowReply) ? config.slowReply : DEFAULT_SLOW_REPLY
+  // `0` never opens a reply early. Above the 300 s `headersTimeout` of an
+  // undici-based client the switch would come too late to help, so stay below it.
+  const streamAfterMs = typeof config.streamAfterMs === 'number' && Number.isFinite(config.streamAfterMs) && config.streamAfterMs >= 0
+    ? Math.min(240_000, config.streamAfterMs)
+    : DEFAULT_STREAM_AFTER_MS
+  const keepAliveMs = typeof config.keepAliveMs === 'number' && Number.isFinite(config.keepAliveMs)
+    ? Math.max(1000, Math.min(120_000, config.keepAliveMs))
+    : DEFAULT_KEEPALIVE_MS
   // Attribution is always on; `restrictToOwner` is the opt-in gate that turns it
   // into isolation between callers that share this endpoint's token.
   const restrictToOwner = config.restrictToOwner === true
@@ -472,6 +490,7 @@ export function apply(ctx, config = {}) {
     createGroups,
     busyMode,
     configPreset,
+    transport: { slowReply, streamAfterMs, keepAliveMs },
     openSession: queueOpenSession,
     syncStatus: () => workSyncStatus(),
     questions,
@@ -603,6 +622,9 @@ export function apply(ctx, config = {}) {
     maxBodyBytes: Number.isFinite(Number(config.maxBodyBytes))
       ? Math.max(1024, Math.min(64 * 1024 * 1024, Number(config.maxBodyBytes)))
       : undefined,
+    slowReply,
+    streamAfterMs,
+    keepAliveMs,
   })
 
   // The settings route has its own, much smaller ceiling: its payload is a

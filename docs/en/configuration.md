@@ -85,6 +85,9 @@ leaves unset; an explicit field always wins:
 | `dsh-work-sync` → `syncWaitMs` | `120000` | How long a peer's report is awaited before the asker is told it is still working. |
 | `dsh-work-sync` → `syncMaxPeers` | `3` | How many peers one round may ask. |
 | `maxBodyBytes` | `8388608` | Request body ceiling of the MCP endpoint. |
+| `slowReply` | `event-stream` | Form of a reply still pending after `streamAfterMs`. `event-stream`: a caller whose `Accept` names `text/event-stream` is switched to an event stream, any other caller gets one held JSON body. `json`: every caller gets one `application/json` body whose headers go out at once and which is kept alive by JSON whitespace ahead of the value — use it while a stdio bridge from 1.0.0 / 1.0.1 may still be running, because that bridge asks for an event stream it cannot parse (see [Sessions and transport](protocol.md#sessions-and-transport)). An unknown value is the default. |
+| `streamAfterMs` | `10000` | How long a call may run before its reply is opened early. `0` never opens it early: one held JSON body, as in 1.0.1 and earlier. Capped at `240000`; a negative or non-numeric value is ignored. |
+| `keepAliveMs` | `15000` | Interval between keep-alives once a reply has been opened early. Clamped to `1000`–`120000`; a non-numeric value is ignored. |
 | `configMaxBodyBytes` | `4096` | Request body ceiling of the loopback configuration route. Separate from `maxBodyBytes` on purpose: that route only ever receives a switch patch, so it keeps a much smaller ceiling. Clamped to 1 KB - 1 MB; a value outside the range (or a non-number) is ignored. |
 | `instructions` | built-in text | Replaces the instructions handed to the calling model. |
 

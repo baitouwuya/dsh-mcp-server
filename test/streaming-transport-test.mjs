@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * The two reply forms of the HTTP route.
+ * The reply forms of the HTTP route.
  *
  * A fast call still answers with a single `application/json` body, byte for
  * byte as before. A call that outlives the grace window answers as an event
@@ -9,6 +9,11 @@
  * event. That is what keeps a long `dsh_wait_session` from being killed by a
  * client's own headers timeout — the failure mode is silent, because a held
  * JSON reply sends no bytes at all until the tool returns.
+ *
+ * `slowReply: 'json'` is the same early opening for a caller that cannot parse
+ * an event stream - the stdio bridge of 1.0.0 and 1.0.1 advertises
+ * `text/event-stream` and then feeds the body to `JSON.parse` - so its slow reply
+ * stays `application/json`, kept alive by whitespace ahead of the JSON value.
  *
  * The route is exercised directly, without a Harness: a stub gateway stands in
  * for the MCP method table.
@@ -26,12 +31,13 @@ function gateway(handler) {
 }
 
 /** Mount the real route on a throwaway listener. */
-async function serve(handler) {
+async function serve(handler, extra = {}) {
   const server = createServer(createMcpHttpHandler({
     gateway: handler,
     authorize: () => ({ ok: true }),
     streamAfterMs: 60,
     keepAliveMs: 25,
+    ...extra,
   }))
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
   return { server, url: `http://127.0.0.1:${server.address().port}/mcp` }
@@ -116,6 +122,119 @@ try {
   checks.push('a caller that hangs up mid-stream leaves the route healthy')
 } finally {
   resilient.server.close()
+}
+
+/**
+ * What the stdio bridge of 1.0.0 / 1.0.1 does with a reply: it asks for both
+ * forms and parses the whole body as JSON, whatever the content type says.
+ */
+async function legacyBridgeRead(url, message) {
+  const { body } = await post(url, message)
+  return JSON.parse(body)
+}
+
+const slowGateway = () => gateway(async (message) => {
+  await new Promise((resolve) => setTimeout(resolve, 150))
+  return { jsonrpc: '2.0', id: message.id, result: { slow: true } }
+})
+
+const hazard = await serve(slowGateway())
+try {
+  await assert.rejects(
+    legacyBridgeRead(hazard.url, { jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'x', arguments: {} } }),
+    SyntaxError,
+    'a 1.0.0 bridge cannot read the event stream it asked for',
+  )
+  checks.push('the default form is unreadable for a bridge that only parses JSON (the upgrade hazard)')
+} finally {
+  hazard.server.close()
+}
+
+const padded = await serve(slowGateway(), { slowReply: 'json' })
+try {
+  const { response, body } = await post(padded.url, { jsonrpc: '2.0', id: 8, method: 'tools/call', params: { name: 'x', arguments: {} } })
+  assert.equal(response.status, 200)
+  assert.match(response.headers.get('content-type'), /^application\/json/)
+  assert.equal(response.headers.get('content-length'), null, 'an early-opened reply cannot announce its length')
+  const lead = body.length - body.trimStart().length
+  assert.ok(lead >= 2, `expected the opening byte and at least one keep-alive ahead of the value, got ${lead}`)
+  assert.match(body.slice(0, lead), /^ +$/, 'the keep-alive is JSON whitespace only')
+  assert.deepEqual(JSON.parse(body), { jsonrpc: '2.0', id: 8, result: { slow: true } })
+  checks.push('slowReply json: a slow call stays application/json, kept alive by whitespace ahead of the value')
+
+  assert.deepEqual(
+    await legacyBridgeRead(padded.url, { jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: 'x', arguments: {} } }),
+    { jsonrpc: '2.0', id: 9, result: { slow: true } },
+  )
+  checks.push('slowReply json: a bridge that only parses JSON reads the slow reply')
+
+  const jsonOnly = await post(padded.url, { jsonrpc: '2.0', id: 10, method: 'tools/call', params: { name: 'x', arguments: {} } }, 'application/json')
+  assert.match(jsonOnly.response.headers.get('content-type'), /^application\/json/)
+  assert.equal(jsonOnly.response.headers.get('content-length'), null)
+  assert.deepEqual(JSON.parse(jsonOnly.body), { jsonrpc: '2.0', id: 10, result: { slow: true } })
+  checks.push('slowReply json: a client that only accepts JSON is kept alive too')
+} finally {
+  padded.server.close()
+}
+
+const paddedFast = await serve(gateway(async (message) => ({ jsonrpc: '2.0', id: message.id, result: { fast: true } })), { slowReply: 'json' })
+try {
+  const { response, body } = await post(paddedFast.url, { jsonrpc: '2.0', id: 11, method: 'tools/call', params: { name: 'x', arguments: {} } })
+  assert.match(response.headers.get('content-type'), /^application\/json/)
+  assert.equal(body, JSON.stringify({ jsonrpc: '2.0', id: 11, result: { fast: true } }))
+  assert.equal(response.headers.get('content-length'), String(Buffer.byteLength(body)))
+  checks.push('slowReply json: a fast call keeps the plain body, byte for byte')
+} finally {
+  paddedFast.server.close()
+}
+
+const paddedFailing = await serve(gateway(async () => {
+  await new Promise((resolve) => setTimeout(resolve, 150))
+  throw new Error('stub failure')
+}), { slowReply: 'json' })
+try {
+  const { response, body } = await post(paddedFailing.url, { jsonrpc: '2.0', id: 12, method: 'tools/call', params: { name: 'x', arguments: {} } })
+  assert.match(response.headers.get('content-type'), /^application\/json/)
+  const payload = JSON.parse(body)
+  assert.equal(payload.id, 12)
+  assert.equal(payload.error.code, -32603)
+  assert.match(payload.error.message, /stub failure/)
+  checks.push('slowReply json: a slow failure closes with a JSON-RPC error body')
+} finally {
+  paddedFailing.server.close()
+}
+
+const paddedResilient = await serve(slowGateway(), { slowReply: 'json' })
+try {
+  await assert.rejects(post(paddedResilient.url, { jsonrpc: '2.0', id: 13, method: 'tools/call', params: { name: 'x', arguments: {} } }, 'application/json', AbortSignal.timeout(100)))
+  const { body } = await post(paddedResilient.url, { jsonrpc: '2.0', id: 14, method: 'tools/call', params: { name: 'x', arguments: {} } })
+  assert.equal(JSON.parse(body).result.slow, true)
+  checks.push('slowReply json: a caller that hangs up mid-reply leaves the route healthy')
+} finally {
+  paddedResilient.server.close()
+}
+
+for (const [label, extra] of [['streamAfterMs 0', { streamAfterMs: 0 }], ['streamAfterMs 0 with slowReply json', { streamAfterMs: 0, slowReply: 'json' }]]) {
+  const held = await serve(slowGateway(), extra)
+  try {
+    const { response, body } = await post(held.url, { jsonrpc: '2.0', id: 15, method: 'tools/call', params: { name: 'x', arguments: {} } })
+    assert.match(response.headers.get('content-type'), /^application\/json/)
+    assert.equal(body, JSON.stringify({ jsonrpc: '2.0', id: 15, result: { slow: true } }))
+    assert.equal(response.headers.get('content-length'), String(Buffer.byteLength(body)))
+    checks.push(`${label}: a slow reply is never opened early`)
+  } finally {
+    held.server.close()
+  }
+}
+
+const unknownForm = await serve(slowGateway(), { slowReply: 'no-such-form' })
+try {
+  const { response, body } = await post(unknownForm.url, { jsonrpc: '2.0', id: 16, method: 'tools/call', params: { name: 'x', arguments: {} } })
+  assert.match(response.headers.get('content-type'), /^text\/event-stream/)
+  assert.deepEqual(streamedPayload(body), { jsonrpc: '2.0', id: 16, result: { slow: true } })
+  checks.push('an unknown slowReply value falls back to the event stream')
+} finally {
+  unknownForm.server.close()
 }
 
 for (const check of checks) console.log(`ok - ${check}`)

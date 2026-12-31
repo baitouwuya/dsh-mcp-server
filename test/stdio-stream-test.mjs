@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * The stdio bridge against a stub endpoint: both reply forms, and the endpoint
+ * The stdio bridge against a stub endpoint: every reply form, and the endpoint
  * file being re-read between calls.
  *
  * The bridge is what a stdio-only harness (Claude Code, Codex, Cursor) launches,
@@ -26,7 +26,8 @@ const checks = []
  * Start one stub endpoint.
  *
  * @param marker - value echoed back in `result.marker`, identifying this stub.
- * @param form - `json` for a plain body, `sse` for the streaming reply form.
+ * @param form - `json` for a plain body, `sse` for the streaming reply form,
+ *   `padded` for the keep-alive JSON form of `slowReply: 'json'`.
  */
 async function stub(marker, form) {
   const server = createServer((req, res) => {
@@ -44,6 +45,15 @@ async function stub(marker, form) {
         }, 40)
         return
       }
+      if (form === 'padded') {
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+        res.write(' ')
+        setTimeout(() => {
+          res.write(' ')
+          res.end(JSON.stringify(payload))
+        }, 40)
+        return
+      }
       const encoded = Buffer.from(JSON.stringify(payload), 'utf8')
       res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'content-length': String(encoded.length) })
       res.end(encoded)
@@ -58,6 +68,7 @@ const endpointFile = join(dir, 'endpoint.json')
 const jsonA = await stub('A', 'json')
 const jsonB = await stub('B', 'json')
 const sse = await stub('SSE', 'sse')
+const padded = await stub('PADDED', 'padded')
 
 const env = { ...process.env }
 delete env.DSH_MCP_URL
@@ -107,10 +118,15 @@ try {
   const third = await request(3)
   assert.equal(third.result.marker, 'SSE')
   checks.push('an event-stream reply is parsed and forwarded as one message')
+
+  await pointAt(padded.url)
+  const fourth = await request(4)
+  assert.equal(fourth.result.marker, 'PADDED')
+  checks.push('a keep-alive JSON reply is forwarded as one message')
 } finally {
   child.stdin.end()
   child.kill('SIGKILL')
-  for (const { server } of [jsonA, jsonB, sse]) server.close()
+  for (const { server } of [jsonA, jsonB, sse, padded]) server.close()
   await rm(dir, { recursive: true, force: true })
 }
 
